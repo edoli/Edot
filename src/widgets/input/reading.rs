@@ -123,23 +123,14 @@ fn render_mapped_text(inline: &Inline, view: &BlockView<'_>, code: bool, cx: &Ap
         view.document.reveal_markers(view.revealed, &inline.source)
     };
     if let Some(cell) = &inline.cell {
-        let mut show_leading = false;
         let mut trailing_end = cell.text.end;
         for at in view
             .selected
             .iter()
             .flat_map(|range| [range.start, range.end])
         {
-            show_leading |= (cell.source.start..=cell.text.start).contains(&at);
             if (cell.text.end..=cell.source.end).contains(&at) {
                 trailing_end = trailing_end.max(at);
-            }
-        }
-        if show_leading {
-            // A normally padded cell keeps one outer space on the left hidden.
-            let leading = cell.source.start + usize::from(cell.text.end < cell.source.end);
-            if leading < cell.text.start {
-                markers.push(leading..cell.text.start);
             }
         }
         if trailing_end > cell.text.end {

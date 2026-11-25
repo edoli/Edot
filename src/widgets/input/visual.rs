@@ -1678,6 +1678,16 @@ mod tests {
                         Some(last.start)
                     );
                 });
+                if table == normal && added == 1 {
+                    let cell = view.debug_bounds("reading-table-cell-2-0").unwrap();
+                    view.simulate_click(
+                        point(cell.left() + px(12.), cell.center().y),
+                        Modifiers::default(),
+                    );
+                    editor.read_with(cx, |s, _| {
+                        assert_eq!(s.cursor(), table.len() + first_cell.len());
+                    });
+                }
             }
             view.simulate_keystrokes("ctrl-z");
             draw(&mut view);
@@ -1935,6 +1945,68 @@ mod tests {
                 assert_eq!(s.cursor(), at + 4);
             });
         }
+    }
+
+    #[gpui::test]
+    fn table_cell_indent_stays_visible_and_backspace_removes_it(cx: &mut TestAppContext) {
+        cx.update(crate::widgets::init);
+        let source = "| A | B |\n| --- | --- |\n|   시작 | Other |\n\nAfter";
+        let text_start = source.find("시작").unwrap();
+        let indent_start = text_start - 2;
+        let elsewhere = source.find("Other").unwrap();
+        let window = cx.add_window(|window, cx| {
+            let mut input = InputState::new(window, cx)
+                .soft_wrap(true)
+                .default_value(source.into());
+            input.set_editor_mode(EditorMode::Visual, cx);
+            input.set_selected_range(elsewhere..elsewhere, cx);
+            input.focus(window, cx);
+            input
+        });
+        let editor = window.root(cx).unwrap();
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        let draw = |view: &mut VisualTestContext| {
+            view.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        draw(&mut view);
+        let initial = editor.read_with(cx, |s, _| s.position(text_start));
+        editor.read_with(cx, |s, _| assert!(s.position(indent_start).x < initial.x));
+
+        view.update(|_, cx| {
+            editor.update(cx, |s, cx| {
+                s.set_selected_range(text_start..text_start, cx);
+            });
+        });
+        draw(&mut view);
+        editor.read_with(cx, |s, _| assert_eq!(s.caret_position(), initial));
+
+        view.simulate_keystrokes("left");
+        editor.read_with(cx, |s, _| assert_eq!(s.cursor(), text_start - 1));
+        view.simulate_keystrokes("right");
+        editor.read_with(cx, |s, _| assert_eq!(s.cursor(), text_start));
+
+        let mut previous_x = initial.x;
+        for removed in 1..=2 {
+            view.simulate_keystrokes("backspace");
+            draw(&mut view);
+            editor.read_with(cx, |s, _| {
+                assert_eq!(
+                    s.value(),
+                    source.replace("   시작", &format!("{}시작", " ".repeat(3 - removed)))
+                );
+                assert_eq!(s.cursor(), text_start - removed);
+                assert!(s.caret_position().x < previous_x);
+                previous_x = s.caret_position().x;
+            });
+        }
+        view.simulate_keystrokes("backspace");
+        editor.read_with(cx, |s, _| {
+            assert_eq!(s.value(), source.replace("   시작", " 시작"));
+            assert_eq!(s.cursor(), indent_start);
+        });
     }
 
     #[gpui::test]

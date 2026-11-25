@@ -85,6 +85,17 @@ impl Projection {
         for (display, range) in markers {
             projection.push_marker(raw, display, range);
         }
+        if projection.pieces.is_empty()
+            && let Some(cell) = &inline.cell
+        {
+            // An empty cell has a caret position between its hidden padding.
+            let at = cell.text.start;
+            projection.pieces.push(SourcePiece {
+                source: at..at,
+                display: 0..0,
+                verbatim: true,
+            });
+        }
         projection
     }
 

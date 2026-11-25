@@ -270,6 +270,38 @@ impl Builder<'_> {
         );
         self.row = self.current.take();
     }
+
+    fn start_table_cell(&mut self, range: Range<usize>) {
+        self.start(Kind::Paragraph, range.clone());
+        let Some(row) = &self.row else {
+            return;
+        };
+        let line_end = self.original[row.source.start..]
+            .find(['\r', '\n'])
+            .map_or(self.original.len(), |end| row.source.start + end);
+        if range.start >= line_end {
+            return;
+        }
+        let source = range.start..range.end.min(line_end);
+        let raw = &self.original[source.clone()];
+        let leading_end = source.end - raw.trim_start_matches([' ', '\t']).len();
+        let (text, indent_end) = if leading_end == source.end {
+            // Keep the insertion point between the padding of an empty cell.
+            let start = source.start + usize::from(!raw.is_empty());
+            let end = source.end - usize::from(raw.len() > 1);
+            (start..end, end)
+        } else {
+            let end = source.start + raw.trim_end_matches([' ', '\t']).len();
+            // With padding on both sides, the first space is part of the table syntax.
+            let start = source.start + usize::from(leading_end > source.start && end < source.end);
+            (start..end, leading_end)
+        };
+        let inline = &mut self.current.as_mut().unwrap().content;
+        let indent = text.start..indent_end;
+        inline.push(&self.original[indent.clone()], 0, indent, self.original);
+        inline.cell = Some(TableCell { source, text });
+    }
+
     fn finish_row(&mut self) {
         self.flush();
         if let Some(row) = self.row.take() {
@@ -394,32 +426,7 @@ pub(super) fn parse_with(
                 }
                 Tag::TableHead => b.row(true, range),
                 Tag::TableRow => b.row(false, range),
-                Tag::TableCell => {
-                    let cell = b.row.as_ref().and_then(|row| {
-                        let line_end = text[row.source.start..]
-                            .find(['\r', '\n'])
-                            .map_or(text.len(), |end| row.source.start + end);
-                        if range.start >= line_end {
-                            return None;
-                        }
-                        let end = range.end.min(line_end);
-                        let raw = &text[range.start..end];
-                        let trimmed = raw.trim_matches([' ', '\t']);
-                        let contents = if trimmed.is_empty() {
-                            end..end
-                        } else {
-                            let start =
-                                range.start + raw.len() - raw.trim_start_matches([' ', '\t']).len();
-                            start..start + trimmed.len()
-                        };
-                        Some(TableCell {
-                            source: range.start..end,
-                            text: contents,
-                        })
-                    });
-                    b.start(Kind::Paragraph, range);
-                    b.current.as_mut().unwrap().content.cell = cell;
-                }
+                Tag::TableCell => b.start_table_cell(range),
                 _ => {}
             },
             Event::End(tag) => match tag {
@@ -499,6 +506,23 @@ pub(super) fn parse_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_cell_source_ranges_include_visible_indent() {
+        let source = "| A | B | C | D |\n| --- | --- | --- | --- |\n|  *one* |  two|   | |";
+        let doc = parse(source);
+        let cells = &doc.blocks[1].cells;
+        for (cell, (rendered, editable)) in
+            cells
+                .iter()
+                .zip([(" one", " *one*"), ("  two", "  two"), (" ", " "), ("", "")])
+        {
+            assert_eq!(cell.text, rendered);
+            let range = &cell.cell.as_ref().unwrap().text;
+            assert_eq!(&source[range.clone()], editable);
+        }
+        assert_eq!(cells[0].spans[0].range, 1..4);
+    }
 
     #[test]
     fn table_cells_render_only_inline_html_breaks_as_newlines() {
