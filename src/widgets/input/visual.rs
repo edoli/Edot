@@ -504,6 +504,35 @@ impl InputState {
         Some(range)
     }
 
+    pub(super) fn insert_visual_table_row(&mut self, cx: &mut Context<Self>) -> bool {
+        let at = self.cursor();
+        let Some((table, cell)) = self.visual_table(at).zip(
+            self.visual_document()
+                .and_then(|document| document.cell_index(at)),
+        ) else {
+            return false;
+        };
+        if !table.rows.last().is_some_and(|row| row.contains(&cell)) {
+            return false;
+        }
+        let end = table.source.end;
+        let columns = table.rows[0].len();
+        let Some(header_break) = self.content[table.source.clone()].find(['\r', '\n']) else {
+            return false;
+        };
+        // The alignment line carries the continuation prefix, including any
+        // enclosing quote markers or list indentation.
+        let alignment = &self.content[self.next(table.source.start + header_break)..end];
+        let prefix =
+            &alignment[..alignment.len() - alignment.trim_start_matches([' ', '\t', '>']).len()];
+        let line_break = self.table_line_break(table, end);
+        let insert = format!("{line_break}{prefix}|{}", "  |".repeat(columns));
+        // Leave a padding space on each side of the first cell's insertion point.
+        let caret = end + line_break.len() + prefix.len() + "| ".len();
+        self.insert_visual_table_text(end, &insert, caret, cx);
+        true
+    }
+
     pub(super) fn insert_after_visual_table(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(table) = self.visual_table(self.cursor()) else {
             return false;
@@ -518,8 +547,19 @@ impl InputState {
             Some(separator) => (separator.end, 1, end),
             None => (after, 1 + usize::from(after == end), end),
         };
-        let line_break = if break_at < self.content.len() {
-            &self.content[break_at..self.next(break_at)]
+        let line_break = self.table_line_break(table, break_at);
+        // A new last line needs no terminator unless it is pushing down an
+        // existing editable line, which can itself be the empty line at EOF.
+        let trailing_breaks = usize::from(leading_breaks == 0 || at < self.content.len());
+        let insert = line_break.repeat(leading_breaks + trailing_breaks);
+        let caret = at + leading_breaks * line_break.len();
+        self.insert_visual_table_text(at, &insert, caret, cx);
+        true
+    }
+
+    fn table_line_break(&self, table: &VisualTable, at: usize) -> &str {
+        if at < self.content.len() {
+            &self.content[at..self.next(at)]
         } else {
             self.content[table.source.clone()]
                 .find(['\r', '\n'])
@@ -527,14 +567,18 @@ impl InputState {
                     let start = table.source.start + offset;
                     &self.content[start..self.next(start)]
                 })
-        };
-        // A new last line needs no terminator unless it is pushing down an
-        // existing editable line, which can itself be the empty line at EOF.
-        let trailing_breaks = usize::from(leading_breaks == 0 || at < self.content.len());
-        let insert = line_break.repeat(leading_breaks + trailing_breaks);
-        let caret = at + leading_breaks * line_break.len();
+        }
+    }
+
+    fn insert_visual_table_text(
+        &mut self,
+        at: usize,
+        insert: &str,
+        caret: usize,
+        cx: &mut Context<Self>,
+    ) {
         let anchor = self.top_source_anchor();
-        self.commit(at..at, &insert, false, cx);
+        self.commit(at..at, insert, false, cx);
         self.projection_anchor = anchor.map(|(source, y)| {
             let source = if source >= at {
                 source + insert.len()
@@ -543,8 +587,8 @@ impl InputState {
             };
             (source, y)
         });
+        self.preferred_x = None;
         self.move_to(caret, false, cx);
-        true
     }
 
     pub(super) fn visual_cell_input<'a>(
@@ -1106,15 +1150,6 @@ fn analyze(text: &str) -> VisualDocument {
         if start >= line_end {
             continue;
         }
-        if start < end {
-            if let Some(previous) = visual.rich.last_mut() {
-                previous.source.end = previous.source.end.max(line_end);
-                previous.blocks.end = block.blocks.end;
-                end = previous.source.end;
-            }
-            continue;
-        }
-        end = line_end;
         block.source = start..line_end;
         if matches!(
             blocks[block.blocks.start].kind,
@@ -1149,6 +1184,17 @@ fn analyze(text: &str) -> VisualDocument {
                 });
             }
         }
+        // A list item marker can share the header's physical line. Keep the
+        // table's cell map even when both blocks render in the same rich row.
+        if start < end {
+            if let Some(previous) = visual.rich.last_mut() {
+                previous.source.end = previous.source.end.max(line_end);
+                previous.blocks.end = block.blocks.end;
+                end = previous.source.end;
+            }
+            continue;
+        }
+        end = line_end;
         visual.rich.push(block);
     }
     visual
@@ -1490,6 +1536,114 @@ mod tests {
             assert_eq!(s.cursor(), after + "가".len());
             assert_eq!(s.visual_document().unwrap().tables[0].source.end, after - 4);
         });
+    }
+
+    #[gpui::test]
+    fn enter_on_last_table_row_appends_an_editable_row(cx: &mut TestAppContext) {
+        cx.update(crate::widgets::init);
+        let window = cx.add_window(|window, cx| {
+            let mut input = InputState::new(window, cx).soft_wrap(true);
+            input.set_editor_mode(EditorMode::Visual, cx);
+            input.focus(window, cx);
+            input
+        });
+        let editor = window.root(cx).unwrap();
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        let draw = |view: &mut VisualTestContext| {
+            view.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        let normal = "| Left | Right |\r\n| :--- | ---: |\r\n| west | east |";
+        for (table, initial_cell, suffix, row, first_cell, columns) in [
+            (normal, "east", "\r\n\r\nAfter", "\r\n|  |  |", "\r\n| ", 2),
+            ("| Only |\n| --- |", "Only", "", "\n|  |", "\n| ", 1),
+            (
+                "First | Second | Third\n--- | :--- | ---:\nlast",
+                "last",
+                "\n",
+                "\n|  |  |  |",
+                "\n| ",
+                3,
+            ),
+            (
+                "> | Quoted | Value |\n> | --- | --- |",
+                "Value",
+                "\n\nAfter",
+                "\n> |  |  |",
+                "\n> | ",
+                2,
+            ),
+            (
+                "- | Item | Value |\n  | --- | --- |\n  | data | row |",
+                "row",
+                "",
+                "\n  |  |  |",
+                "\n  | ",
+                2,
+            ),
+        ] {
+            let source = format!("{table}{suffix}");
+            let initial = source.find(initial_cell).unwrap();
+            view.update(|window, cx| {
+                editor.update(cx, |s, cx| {
+                    s.set_value(&source, window, cx);
+                    s.set_selected_range(initial..initial, cx);
+                });
+            });
+            draw(&mut view);
+            if table == normal {
+                let header_cell = source.find("Left").unwrap();
+                view.update(|_, cx| {
+                    editor.update(cx, |s, cx| {
+                        s.set_selected_range(header_cell..header_cell, cx)
+                    })
+                });
+                view.simulate_keystrokes("enter");
+                editor.read_with(cx, |s, _| {
+                    assert_eq!(s.value(), source);
+                    assert_eq!(s.cursor(), source.find("Right").unwrap());
+                });
+                view.update(|_, cx| {
+                    editor.update(cx, |s, cx| s.set_selected_range(initial..initial, cx))
+                });
+            }
+            let original_rows = editor.read_with(cx, |s, _| {
+                s.visual_table(initial)
+                    .unwrap_or_else(|| panic!("no editable table in {source:?}"))
+                    .rows
+                    .len()
+            });
+            for added in 1..=2 {
+                view.simulate_keystrokes("enter");
+                draw(&mut view);
+                editor.read_with(cx, |s, _| {
+                    let expected = format!("{table}{}{suffix}", row.repeat(added));
+                    assert_eq!(s.value(), expected);
+                    assert_eq!(
+                        s.cursor(),
+                        table.len() + row.len() * (added - 1) + first_cell.len()
+                    );
+                    let rendered = s.visual_table(s.cursor()).unwrap();
+                    assert_eq!(rendered.rows.len(), original_rows + added);
+                    let last = rendered.rows.last().unwrap();
+                    assert_eq!(last.len(), columns);
+                    assert_eq!(
+                        s.visual_document().unwrap().cell_index(s.cursor()),
+                        Some(last.start)
+                    );
+                });
+            }
+            view.simulate_keystrokes("ctrl-z");
+            draw(&mut view);
+            view.simulate_keystrokes("ctrl-z");
+            draw(&mut view);
+            editor.read_with(cx, |s, _| {
+                assert_eq!(s.value(), source);
+                assert_eq!(s.cursor(), initial);
+            });
+        }
     }
 
     #[gpui::test]

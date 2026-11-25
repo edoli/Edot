@@ -460,7 +460,10 @@ impl InputState {
                     && self.extra.is_empty()
                     && self.visual_cell(self.cursor()).is_some() =>
             {
-                if let Some(next) = self.step_visual_cell(self.cursor(), shift) {
+                let added_row = key == "enter"
+                    && modifiers == Modifiers::default()
+                    && self.insert_visual_table_row(cx);
+                if !added_row && let Some(next) = self.step_visual_cell(self.cursor(), shift) {
                     self.move_to(next, false, cx);
                 }
                 cx.stop_propagation();
