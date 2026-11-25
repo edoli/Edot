@@ -272,6 +272,11 @@ impl InputState {
         let target = self
             .visual_text_bounds(cursor)
             .map_or(target, |cell| target.clamp(cell.start, cell.end));
+        let target = if self.visual_cell(cursor).is_some() {
+            self.table_caret(cursor, target)
+        } else {
+            target
+        };
         if backward {
             target..cursor
         } else {
@@ -451,6 +456,18 @@ impl InputState {
                     && !shift
                     && self.extra.is_empty()
                     && self.insert_after_visual_table(cx) =>
+            {
+                cx.stop_propagation();
+                return;
+            }
+            "enter"
+                if modifiers
+                    == (Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    })
+                    && self.extra.is_empty()
+                    && self.insert_visual_cell_break(cx) =>
             {
                 cx.stop_propagation();
                 return;

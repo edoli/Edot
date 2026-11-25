@@ -3,6 +3,8 @@ use super::markdown::{CODE, EMPHASIS, LINK, STRIKE, STRONG, Span};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::{ops::Range, sync::Arc};
 
+pub(super) const TABLE_LINE_BREAK: &str = "<br>";
+
 #[derive(Default)]
 pub(super) struct Inline {
     pub text: String,
@@ -463,6 +465,14 @@ pub(super) fn parse_with(
                 }
                 _ => {}
             },
+            Event::InlineHtml(value)
+                if b.row.is_some()
+                    && [TABLE_LINE_BREAK, "<br/>", "<br />"]
+                        .iter()
+                        .any(|tag| value.eq_ignore_ascii_case(tag)) =>
+            {
+                b.push("\n", range, 0, text);
+            }
             Event::Text(value) | Event::Html(value) | Event::InlineHtml(value) => {
                 b.push(&value, range, 0, text)
             }
@@ -489,6 +499,24 @@ pub(super) fn parse_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_cells_render_only_inline_html_breaks_as_newlines() {
+        let source = "| A | B | C |\n| --- | --- | --- |\n| one<br>two<BR />three<br/>four | `<br>` | \\<br> |";
+        let doc = parse(source);
+        let cells = &doc.blocks[1].cells;
+        assert_eq!(cells[0].text, "one\ntwo\nthree\nfour");
+        assert_eq!(cells[1].text, "<br>");
+        assert_eq!(cells[2].text, "<br>");
+        let breaks: Vec<_> = cells[0]
+            .pieces
+            .iter()
+            .filter(|piece| &cells[0].text[piece.display.clone()] == "\n")
+            .map(|piece| &source[piece.source.clone()])
+            .collect();
+        assert_eq!(breaks, ["<br>", "<BR />", "<br/>"]);
+    }
+
     #[test]
     fn rendered_blocks_keep_nested_styles_and_destinations_without_source_markers() {
         let source = "# 제목\r\n\r\n**굵은 *한글🙂*** ~~삭제~~ `a < b` &amp; [링크](https://example.org)\r\n\r\n> 인용\r\n\r\n3. 항목\r\n   - 하위\r\n4. 다음\r\n\r\n- [x] 완료\r\n\r\n~~~rust\r\n**원문**\r\n~~~\r\n\r\n| 이름 | 값 |\r\n| :--- | ---: |\r\n| 가 | 1 |\r\n\r\n![그림](image.png)\r\n\r\n<script>alert(1)</script>\r\n";

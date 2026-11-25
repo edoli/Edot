@@ -93,6 +93,7 @@ pub(super) struct VisualDocument {
     tasks: Vec<usize>,
     rich: Vec<RichBlock>,
     cells: Vec<reading_document::TableCell>,
+    cell_breaks: Vec<Range<usize>>,
     tables: Vec<VisualTable>,
 }
 
@@ -275,6 +276,16 @@ impl InputState {
         let Some(table) = self.visual_table(proposed) else {
             return proposed;
         };
+        if let Some(line_break) = self
+            .visual_document()
+            .and_then(|document| document.cell_break_at(proposed))
+        {
+            return if proposed < from {
+                line_break.start
+            } else {
+                line_break.end
+            };
+        }
         let Some(cells) = self.table_cells(table) else {
             return proposed;
         };
@@ -530,6 +541,18 @@ impl InputState {
         // Leave a padding space on each side of the first cell's insertion point.
         let caret = end + line_break.len() + prefix.len() + "| ".len();
         self.insert_visual_table_text(end, &insert, caret, cx);
+        true
+    }
+
+    pub(super) fn insert_visual_cell_break(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(cell) = self.visual_source_cell(self.cursor()) else {
+            return false;
+        };
+        let range = self.selection.clone();
+        if cell.source.start <= range.start && range.end <= cell.source.end {
+            self.commit(range, reading_document::TABLE_LINE_BREAK, false, cx);
+            self.preferred_x = None;
+        }
         true
     }
 
@@ -921,6 +944,15 @@ impl VisualState {
 }
 
 impl VisualDocument {
+    fn cell_break_at(&self, at: usize) -> Option<&Range<usize>> {
+        let index = self
+            .cell_breaks
+            .partition_point(|line_break| line_break.end <= at);
+        self.cell_breaks
+            .get(index)
+            .filter(|line_break| line_break.start < at)
+    }
+
     fn table_at(&self, at: usize) -> Option<&VisualTable> {
         let index = self
             .tables
@@ -1161,6 +1193,18 @@ fn analyze(text: &str) -> VisualDocument {
                 visual
                     .cells
                     .extend(row.cells.iter().filter_map(|cell| cell.cell.clone()));
+                for cell in row
+                    .cells
+                    .iter()
+                    .filter(|cell| cell.cell.is_some() && cell.text.contains('\n'))
+                {
+                    visual.cell_breaks.extend(
+                        cell.pieces
+                            .iter()
+                            .filter(|piece| cell.text.get(piece.display.clone()) == Some("\n"))
+                            .map(|piece| piece.source.clone()),
+                    );
+                }
                 rows.push(start..visual.cells.len());
             }
             if rows.iter().any(|row| !row.is_empty()) {
@@ -1644,6 +1688,83 @@ mod tests {
                 assert_eq!(s.cursor(), initial);
             });
         }
+    }
+
+    #[gpui::test]
+    fn shift_enter_inserts_editable_line_breaks_inside_a_table_cell(cx: &mut TestAppContext) {
+        cx.update(crate::widgets::init);
+        let source = "Before\n\n| Key | Value |\n| --- | --- |\n| 항목 | 처음끝 |\n\nAfter";
+        let at = source.find("끝").unwrap();
+        let window = cx.add_window(|window, cx| {
+            let mut input = InputState::new(window, cx)
+                .soft_wrap(true)
+                .default_value(source.into());
+            input.set_editor_mode(EditorMode::Visual, cx);
+            input.set_selected_range(at..at, cx);
+            input.focus(window, cx);
+            input
+        });
+        let editor = window.root(cx).unwrap();
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        let draw = |view: &mut VisualTestContext| {
+            view.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        draw(&mut view);
+
+        view.simulate_keystrokes("shift-enter");
+        draw(&mut view);
+        let after_break = at + "<br>".len();
+        editor.read_with(cx, |s, _| {
+            assert_eq!(s.value(), source.replace("처음끝", "처음<br>끝"));
+            assert_eq!(s.cursor(), after_break);
+            assert_eq!(s.visual_table(s.cursor()).unwrap().rows.len(), 2);
+            assert_eq!(
+                s.visual_document().unwrap().cell_index(at),
+                s.visual_document().unwrap().cell_index(after_break)
+            );
+            assert!(s.caret_position().y > s.position(at).y);
+        });
+
+        view.simulate_keystrokes("left");
+        editor.read_with(cx, |s, _| assert_eq!(s.cursor(), at));
+        view.simulate_keystrokes("right");
+        editor.read_with(cx, |s, _| assert_eq!(s.cursor(), after_break));
+        view.simulate_keystrokes("backspace");
+        draw(&mut view);
+        editor.read_with(cx, |s, _| {
+            assert_eq!(s.value(), source);
+            assert_eq!(s.cursor(), at);
+        });
+
+        let end = at + "끝".len();
+        view.update(|_, cx| editor.update(cx, |s, cx| s.set_selected_range(end..end, cx)));
+        let mut y = editor.read_with(cx, |s, _| s.caret_position().y);
+        for breaks in 1..=2 {
+            view.simulate_keystrokes("shift-enter");
+            draw(&mut view);
+            editor.read_with(cx, |s, _| {
+                assert_eq!(
+                    s.value(),
+                    source.replace("끝", &format!("끝{}", "<br>".repeat(breaks)))
+                );
+                assert_eq!(s.cursor(), end + "<br>".len() * breaks);
+                assert!(s.caret_position().y > y);
+                y = s.caret_position().y;
+            });
+        }
+        view.simulate_keystrokes("left");
+        view.simulate_keystrokes("delete");
+        draw(&mut view);
+        view.update(|window, cx| editor.update(cx, |s, cx| s.replace("다음", window, cx)));
+        draw(&mut view);
+        editor.read_with(cx, |s, _| {
+            assert_eq!(s.value(), source.replace("처음끝", "처음끝<br>다음"));
+            assert_eq!(s.cursor(), end + "<br>다음".len());
+            assert_eq!(s.visual_table(s.cursor()).unwrap().rows.len(), 2);
+        });
     }
 
     #[gpui::test]
