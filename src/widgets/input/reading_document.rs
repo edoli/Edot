@@ -284,22 +284,16 @@ impl Builder<'_> {
         }
         let source = range.start..range.end.min(line_end);
         let raw = &self.original[source.clone()];
-        let leading_end = source.end - raw.trim_start_matches([' ', '\t']).len();
-        let (text, indent_end) = if leading_end == source.end {
+        let trimmed = raw.trim_start_matches([' ', '\t']);
+        let text = if trimmed.is_empty() {
             // Keep the insertion point between the padding of an empty cell.
-            let start = source.start + usize::from(!raw.is_empty());
-            let end = source.end - usize::from(raw.len() > 1);
-            (start..end, end)
+            let at = source.end - usize::from(raw.len() > 1);
+            at..at
         } else {
-            let end = source.start + raw.trim_end_matches([' ', '\t']).len();
-            // With padding on both sides, the first space is part of the table syntax.
-            let start = source.start + usize::from(leading_end > source.start && end < source.end);
-            (start..end, leading_end)
+            let start = source.end - trimmed.len();
+            start..start + trimmed.trim_end_matches([' ', '\t']).len()
         };
-        let inline = &mut self.current.as_mut().unwrap().content;
-        let indent = text.start..indent_end;
-        inline.push(&self.original[indent.clone()], 0, indent, self.original);
-        inline.cell = Some(TableCell { source, text });
+        self.current.as_mut().unwrap().content.cell = Some(TableCell { source, text });
     }
 
     fn finish_row(&mut self) {
@@ -508,20 +502,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn table_cell_source_ranges_include_visible_indent() {
-        let source = "| A | B | C | D |\n| --- | --- | --- | --- |\n|  *one* |  two|   | |";
+    fn table_cells_trim_pipe_padding_from_rendered_content() {
+        let source = "| A | B | C | D |\n| --- | --- | --- | --- |\n|  *one*   |\t  two|   | &nbsp;three  four |";
         let doc = parse(source);
         let cells = &doc.blocks[1].cells;
-        for (cell, (rendered, editable)) in
-            cells
-                .iter()
-                .zip([(" one", " *one*"), ("  two", "  two"), (" ", " "), ("", "")])
-        {
+        for (cell, (rendered, editable)) in cells.iter().zip([
+            ("one", "*one*"),
+            ("two", "two"),
+            ("", ""),
+            ("\u{a0}three  four", "&nbsp;three  four"),
+        ]) {
             assert_eq!(cell.text, rendered);
             let range = &cell.cell.as_ref().unwrap().text;
             assert_eq!(&source[range.clone()], editable);
         }
-        assert_eq!(cells[0].spans[0].range, 1..4);
+        assert_eq!(cells[0].spans[0].range, 0..3);
     }
 
     #[test]

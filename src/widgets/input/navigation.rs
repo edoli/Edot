@@ -270,7 +270,7 @@ impl InputState {
             self.next(cursor)
         };
         let target = self
-            .visual_text_bounds(cursor)
+            .visual_deletion_bounds(cursor, backward)
             .map_or(target, |cell| target.clamp(cell.start, cell.end));
         let target = if self.visual_cell(cursor).is_some() {
             self.table_caret(cursor, target)

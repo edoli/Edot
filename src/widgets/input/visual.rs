@@ -319,9 +319,14 @@ impl InputState {
         document.cells.get(first..last)
     }
 
-    pub(super) fn visual_text_bounds(&self, at: usize) -> Option<Range<usize>> {
-        if let Some(cell) = self.visual_cell(at) {
-            return Some(cell);
+    pub(super) fn visual_deletion_bounds(&self, at: usize, backward: bool) -> Option<Range<usize>> {
+        if let Some(cell) = self.visual_source_cell(at) {
+            let start = if backward && at <= cell.text.start {
+                cell.source.start
+            } else {
+                cell.text.start.min(at)
+            };
+            return Some(start..cell.text.end.max(at));
         }
         let document = self.visual_document()?;
         let index = document.rich.partition_point(|block| block.source.end < at);
@@ -1948,11 +1953,11 @@ mod tests {
     }
 
     #[gpui::test]
-    fn table_cell_indent_stays_visible_and_backspace_removes_it(cx: &mut TestAppContext) {
+    fn table_cell_padding_stays_hidden_and_backspace_can_remove_it(cx: &mut TestAppContext) {
         cx.update(crate::widgets::init);
         let source = "| A | B |\n| --- | --- |\n|   시작 | Other |\n\nAfter";
         let text_start = source.find("시작").unwrap();
-        let indent_start = text_start - 2;
+        let padding_start = text_start - 3;
         let elsewhere = source.find("Other").unwrap();
         let window = cx.add_window(|window, cx| {
             let mut input = InputState::new(window, cx)
@@ -1973,7 +1978,7 @@ mod tests {
         };
         draw(&mut view);
         let initial = editor.read_with(cx, |s, _| s.position(text_start));
-        editor.read_with(cx, |s, _| assert!(s.position(indent_start).x < initial.x));
+        editor.read_with(cx, |s, _| assert_eq!(s.position(padding_start), initial));
 
         view.update(|_, cx| {
             editor.update(cx, |s, cx| {
@@ -1983,13 +1988,7 @@ mod tests {
         draw(&mut view);
         editor.read_with(cx, |s, _| assert_eq!(s.caret_position(), initial));
 
-        view.simulate_keystrokes("left");
-        editor.read_with(cx, |s, _| assert_eq!(s.cursor(), text_start - 1));
-        view.simulate_keystrokes("right");
-        editor.read_with(cx, |s, _| assert_eq!(s.cursor(), text_start));
-
-        let mut previous_x = initial.x;
-        for removed in 1..=2 {
+        for removed in 1..=3 {
             view.simulate_keystrokes("backspace");
             draw(&mut view);
             editor.read_with(cx, |s, _| {
@@ -1998,14 +1997,13 @@ mod tests {
                     source.replace("   시작", &format!("{}시작", " ".repeat(3 - removed)))
                 );
                 assert_eq!(s.cursor(), text_start - removed);
-                assert!(s.caret_position().x < previous_x);
-                previous_x = s.caret_position().x;
+                assert_eq!(s.caret_position(), initial);
             });
         }
         view.simulate_keystrokes("backspace");
         editor.read_with(cx, |s, _| {
-            assert_eq!(s.value(), source.replace("   시작", " 시작"));
-            assert_eq!(s.cursor(), indent_start);
+            assert_eq!(s.value(), source.replace("   시작", "시작"));
+            assert_eq!(s.cursor(), padding_start);
         });
     }
 
