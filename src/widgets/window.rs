@@ -84,33 +84,28 @@ impl RenderOnce for WindowControls {
     }
 }
 
-pub fn open_window<V: Render + 'static>(
+pub(crate) fn open_window<V: Render + 'static>(
     options: WindowOptions,
     cx: &mut App,
-    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
-) -> Result<(AnyWindowHandle, Entity<V>)> {
-    let mut view = None;
-    let window = cx.open_window(options, |window, cx| {
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Task<Result<WindowHandle<Root<V>>>> {
+    cx.open_window(options, move |window, cx| {
         #[cfg(target_os = "windows")]
         if let Err(error) = crate::platform::suppress_caption_tooltips(window) {
             eprintln!("창 컨트롤 툴팁을 비활성화하지 못했습니다: {error}");
         }
         let content = build(window, cx);
-        view = Some(content.clone());
         let overlays = cx.new(|_| menu::Overlays::default());
         cx.set_global(menu::OverlayHost(overlays.clone()));
-        cx.new(|_| Root {
-            content: content.into(),
-            overlays,
-        })
-    })?;
-    Ok((window.into(), view.unwrap()))
+        cx.new(|_| Root { content, overlays })
+    })
 }
-struct Root {
-    content: AnyView,
+
+pub(crate) struct Root<V> {
+    pub(crate) content: Entity<V>,
     overlays: Entity<menu::Overlays>,
 }
-impl Render for Root {
+impl<V: Render + 'static> Render for Root<V> {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()

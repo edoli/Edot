@@ -58,7 +58,7 @@ fn native_windows_ime_cursor() {
     assert!(directory.is_absolute() && directory.is_dir());
     gpui_platform::application().run(move |cx| {
         crate::widgets::init(cx);
-        cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some("Edot IME regression probe".into()),
@@ -75,8 +75,11 @@ fn native_windows_ime_cursor() {
                 input.update(cx, |input, cx| input.focus(window, cx));
                 cx.new(|_| ImeProbe { input, directory })
             },
-        )
-        .unwrap();
-        cx.activate(true);
+        );
+        cx.spawn(async move |cx| {
+            opening.await.unwrap();
+            cx.update(|cx| cx.activate(true));
+        })
+        .detach();
     });
 }

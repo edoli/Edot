@@ -38,4 +38,5 @@ pub use switch::Switch;
 pub use theme::{ActiveTheme, Theme};
 #[cfg(any(target_os = "linux", test))]
 pub use window::linux::frame as linux_window_frame;
-pub use window::{WINDOW_CONTROLS_WIDTH, WindowControls, has_inline_window_controls, open_window};
+pub(crate) use window::open_window;
+pub use window::{WINDOW_CONTROLS_WIDTH, WindowControls, has_inline_window_controls};

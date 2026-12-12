@@ -469,7 +469,7 @@ pub fn run() {
                 window_decorations: Some(WindowDecorations::Server),
                 ..Default::default()
             };
-            if let Err(error) = component::open_window(options, cx, |window, cx| {
+            let opening = component::open_window(options, cx, move |window, cx| {
                 let view = cx.new(|cx| Edot::new(dir, loaded, window, cx));
                 #[cfg(target_os = "macos")]
                 macos_menu(window.window_handle(), &view, cx);
@@ -491,13 +491,17 @@ pub fn run() {
                     });
                 }
                 view
-            }) {
-                eprintln!("창을 열지 못했습니다: {error}");
-                cx.quit();
-            }
-            if startup::finish() {
-                cx.quit();
-            }
+            });
+            cx.spawn(async move |cx| {
+                let result = opening.await;
+                if let Err(error) = &result {
+                    crate::error_log::error(format_args!("창을 열지 못했습니다: {error}"));
+                }
+                if startup::finish() || result.is_err() {
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
 }
 

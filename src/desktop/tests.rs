@@ -80,7 +80,8 @@ impl Fixture {
         }
         .save(&dir)
         .unwrap();
-        let (window, view) = cx.update(|cx| {
+        let fixture_dir = dir.clone();
+        let opening = cx.update(|cx| {
             crate::widgets::init(cx);
             cx.set_global(AppState::new(
                 dir.join("test-global-config"),
@@ -95,13 +96,13 @@ impl Fixture {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     cx.new(|cx| {
                         Edot::new(
-                            dir.clone(),
+                            fixture_dir.clone(),
                             Ok(LoadedSpace {
                                 lock,
-                                session: Session::load(&dir, &book),
+                                session: Session::load(&fixture_dir, &book),
                                 book,
                             }),
                             window,
@@ -110,10 +111,11 @@ impl Fixture {
                     })
                 },
             )
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(opening).unwrap();
+        let view = cx.update(|cx| window.read(cx).unwrap().content.clone());
         Self {
-            window,
+            window: window.into(),
             view,
             dir,
             ids: [first, second, third],

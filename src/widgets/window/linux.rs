@@ -243,16 +243,17 @@ mod tests {
     #[gpui::test]
     fn client_header_owns_close_and_server_frame_has_no_duplicate_header(cx: &mut TestAppContext) {
         let closed = Rc::new(Cell::new(false));
-        let window = cx.update(|cx| {
+        let on_close = closed.clone();
+        let opening = cx.update(|cx| {
             crate::widgets::init(cx);
-            cx.open_window(WindowOptions::default(), |_, cx| {
+            cx.open_window(WindowOptions::default(), move |_, cx| {
                 cx.new(|_| Preview {
-                    closed: closed.clone(),
+                    closed: on_close,
                     client: true,
                 })
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(opening).unwrap();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         visual.update(|window, cx| {
             window.refresh();

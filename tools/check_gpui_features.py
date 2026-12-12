@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parents[1]
 manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
 dependency = manifest["dependencies"]["gpui"]
 git_url, revision = dependency["git"], dependency["rev"]
-assert git_url == "https://github.com/edoli/zed.git", git_url
+assert git_url == "https://github.com/edoli/gpui.git", git_url
 assert re.fullmatch(r"[0-9a-f]{40}", revision), revision
 expected_source = f"git+{git_url}?rev={revision}#{revision}"
 for section, name in [
@@ -73,12 +73,18 @@ for entry in lock["package"]:
     if entry.get("source", "").startswith(f"git+{git_url}?"):
         assert entry["source"] == expected_source, entry["name"]
 
-for name in ["gpui", "gpui_platform", "gpui_windows", "gpui_macros"]:
+for name in [
+    "gpui",
+    "gpui_platform",
+    "gpui_platform_windows",
+    "gpui_renderer_d3d11",
+    "gpui-macros",
+]:
     (_, version), (package, enabled) = package_entry(name)
     assert locked[name, version.removeprefix("v")]["source"] == expected_source, name
     assert f"({git_url}?rev={revision}#{revision[:8]})" in package, package
 
-for name in ["gpui", "gpui_windows"]:
+for name in ["gpui", "gpui_platform_windows"]:
     enabled = features(name)
     assert not enabled & {
         "default",
@@ -89,7 +95,7 @@ for name in ["gpui", "gpui_windows"]:
 
 assert "windows-manifest" in features("gpui")
 assert "deferred-fonts" in features("gpui_platform")
-assert "deferred-fonts" in features("gpui_windows")
+assert {"d3d11", "deferred-fonts"} <= features("gpui_platform_windows")
 assert "test-support" in features("gpui")
 assert features("image") == {"bmp", "gif", "jpeg", "png", "webp"}
 assert not features("resvg") & {
