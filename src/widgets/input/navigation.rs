@@ -2,6 +2,104 @@
 use super::*;
 use std::borrow::Cow;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WordMotionClass {
+    Text,
+    Separator,
+    Space,
+    LineBreak,
+}
+
+fn word_motion_class(byte: u8) -> WordMotionClass {
+    match byte {
+        b' ' | b'\t' => WordMotionClass::Space,
+        b'\r' | b'\n' => WordMotionClass::LineBreak,
+        b'!'..=b'/' | b':'..=b'@' | b'['..=b'^' | b'`' | b'{'..=b'~' => WordMotionClass::Separator,
+        _ => WordMotionClass::Text,
+    }
+}
+
+fn preceding_word(content: &[u8], at: usize) -> Range<usize> {
+    let Some(last) = content[..at]
+        .iter()
+        .rposition(|&byte| word_motion_class(byte) != WordMotionClass::Space)
+    else {
+        return 0..0;
+    };
+    let end = last + 1;
+    let class = word_motion_class(content[last]);
+    if class == WordMotionClass::LineBreak {
+        return end..end;
+    }
+    let start = content[..last]
+        .iter()
+        .rposition(|&byte| word_motion_class(byte) != class)
+        .map_or(0, |i| i + 1);
+    start..end
+}
+
+fn following_word(content: &[u8], at: usize) -> Range<usize> {
+    let Some(offset) = content[at..]
+        .iter()
+        .position(|&byte| word_motion_class(byte) != WordMotionClass::Space)
+    else {
+        return content.len()..content.len();
+    };
+    let start = at + offset;
+    let class = word_motion_class(content[start]);
+    if class == WordMotionClass::LineBreak {
+        return start..start;
+    }
+    let end = content[start + 1..]
+        .iter()
+        .position(|&byte| word_motion_class(byte) != class)
+        .map_or(content.len(), |i| start + 1 + i);
+    start..end
+}
+
+/// Default VS Code Ctrl+arrow motion. Only ASCII separators change class within a line,
+/// so byte scans keep UTF-8 boundaries and need to inspect only the text being crossed.
+fn ctrl_word_target(text: &str, at: usize, backwards: bool, multicursor: bool) -> usize {
+    use WordMotionClass::{Separator, Text};
+
+    let content = text.as_bytes();
+    if backwards {
+        let at = match content[..at] {
+            [.., b'\r', b'\n'] => at - 2,
+            [.., b'\r' | b'\n'] => at - 1,
+            _ => at,
+        };
+        let word = preceding_word(content, at);
+        // A lone separator attached to the word on the left is crossed with it.
+        if !multicursor
+            && word.len() == 1
+            && word_motion_class(content[word.start]) == Separator
+            && word.start > 0
+            && word_motion_class(content[word.start - 1]) == Text
+            && content.get(word.end).copied().map(word_motion_class) != Some(Separator)
+        {
+            return preceding_word(content, word.start).start;
+        }
+        word.start
+    } else {
+        let at = match content[at..] {
+            [b'\r', b'\n', ..] => at + 2,
+            [b'\r' | b'\n', ..] => at + 1,
+            _ => at,
+        };
+        let word = following_word(content, at);
+        // A lone separator attached to the word on the right is crossed with it.
+        if word.len() == 1
+            && word_motion_class(content[word.start]) == Separator
+            && content.get(word.end).copied().map(word_motion_class) == Some(Text)
+            && (word.start == 0 || word_motion_class(content[word.start - 1]) != Separator)
+        {
+            return following_word(content, word.end).end;
+        }
+        word.end
+    }
+}
+
 impl InputState {
     pub(super) fn stop_pointer_drag(&mut self) {
         self.drop_position = None;
@@ -77,6 +175,8 @@ impl InputState {
         key: &str,
         ctrl: bool,
         shift: bool,
+        macos: bool,
+        multicursor: bool,
     ) -> Option<(usize, bool)> {
         let cursor = self.cursor();
         if !ctrl && let Some(cell) = self.visual_cell(cursor) {
@@ -89,14 +189,19 @@ impl InputState {
         let at = match key {
             "left" | "right" => {
                 let backwards = key == "left";
-                if !shift && !self.selection.is_empty() {
+                if !shift && !self.selection.is_empty() && (!ctrl || macos) {
                     if backwards {
                         self.selection.start
                     } else {
                         self.selection.end
                     }
                 } else if ctrl {
-                    let target = self.table_caret(cursor, self.word(cursor, backwards));
+                    let target = if macos {
+                        self.word(cursor, backwards)
+                    } else {
+                        ctrl_word_target(&self.content, cursor, backwards, multicursor)
+                    };
+                    let target = self.table_caret(cursor, target);
                     if self.visual_document().is_some()
                         && self.position(target) == self.position(cursor)
                     {
@@ -403,6 +508,7 @@ impl InputState {
         let modifiers = event.keystroke.modifiers;
         let primary = super::super::shortcuts::primary_on(modifiers, macos);
         let shift = modifiers.shift;
+        let multicursor = !self.extra.is_empty();
         let mut key = event.keystroke.key.as_str();
         let mut ctrl = if macos { modifiers.alt } else { primary };
         if macos {
@@ -487,10 +593,10 @@ impl InputState {
                 return;
             }
             "left" | "right" | "home" | "end" => {
-                dest = self.navigation_destination(key, ctrl, shift);
+                dest = self.navigation_destination(key, ctrl, shift, macos, multicursor);
             }
             "up" | "down" | "pageup" | "pagedown" if self.multiline => {
-                dest = self.navigation_destination(key, ctrl, shift);
+                dest = self.navigation_destination(key, ctrl, shift, macos, multicursor);
             }
             "backspace" | "delete" => {
                 let line = macos && primary;
@@ -533,7 +639,9 @@ impl InputState {
                 } else {
                     None
                 };
-                if let Some((at, after_wrap)) = self.navigation_destination(key, ctrl, shift) {
+                if let Some((at, after_wrap)) =
+                    self.navigation_destination(key, ctrl, shift, macos, multicursor)
+                {
                     self.move_to(at, shift, cx);
                     self.caret_after_wrap = after_wrap;
                 }
@@ -889,7 +997,7 @@ impl InputState {
 
 #[cfg(test)]
 mod tests {
-    use super::{InputState, Undo};
+    use super::{InputState, Selection, Undo};
     use gpui::{AppContext, EntityInputHandler, KeyDownEvent, Keystroke};
 
     fn event(key: &str) -> KeyDownEvent {
@@ -898,6 +1006,52 @@ mod tests {
             is_held: false,
             prefer_character_input: false,
         }
+    }
+
+    #[gpui::test]
+    fn ctrl_arrow_uses_word_edges_and_the_active_selection(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::widgets::init);
+        let window = cx.add_window(InputState::new);
+        let editor = window.root(cx).unwrap();
+        cx.update_window(window.into(), |_, w, cx| {
+            editor.update(cx, |s, cx| {
+                for (text, selection, reversed, key, expected, cursor) in [
+                    ("alpha   beta", 0..0, false, "ctrl-right", 5..5, 5),
+                    ("alpha   beta", 0..0, false, "ctrl-shift-right", 0..5, 5),
+                    ("alpha   beta", 1..3, false, "ctrl-right", 5..5, 5),
+                    ("alpha   beta", 1..9, true, "ctrl-right", 5..5, 5),
+                    ("alpha   beta", 1..3, false, "ctrl-left", 0..0, 0),
+                    ("alpha   beta", 1..3, false, "ctrl-shift-left", 0..1, 0),
+                    ("foo.bar", 0..0, false, "ctrl-right", 3..3, 3),
+                    ("foo.bar", 3..3, false, "ctrl-right", 7..7, 7),
+                    ("foo.bar", 6..6, false, "ctrl-left", 4..4, 4),
+                    ("foo.bar", 4..4, false, "ctrl-left", 0..0, 0),
+                    ("foo..bar", 3..3, false, "ctrl-right", 5..5, 5),
+                    ("a\r\n\r\n  beta", 1..1, false, "ctrl-right", 3..3, 3),
+                    ("a\r\n\r\n  beta", 7..7, false, "ctrl-left", 5..5, 5),
+                    ("中文 測試", 0..0, false, "ctrl-right", 6..6, 6),
+                ] {
+                    s.set_value(text, w, cx);
+                    s.set_selected_range(selection, cx);
+                    s.reversed = reversed;
+                    s.key_on(&event(key), false, w, cx);
+                    assert_eq!(s.selected_range(), expected, "{key} in {text:?}");
+                    assert_eq!(s.cursor(), cursor, "{key} in {text:?}");
+                }
+
+                s.set_value("foo.bar\nbaz.qux", w, cx);
+                s.set_selected_range(12..12, cx);
+                s.extra.push(Selection {
+                    range: 4..4,
+                    reversed: false,
+                    preferred_x: None,
+                    after_wrap: false,
+                });
+                s.key_on(&event("ctrl-left"), false, w, cx);
+                assert_eq!(s.selected_ranges().collect::<Vec<_>>(), [3..3, 11..11]);
+            });
+        })
+        .unwrap();
     }
 
     #[gpui::test]
