@@ -90,8 +90,16 @@ const SECTIONS: &[ShortcutSection] = &[
                 "본문 사각형(세로) 선택 / 같은 열에 여러 커서 배치",
             ),
             (F("← / →"), "이전 / 다음 문자로 이동"),
-            (F("Ctrl+← / Ctrl+→"), "이전 / 다음 단어로 이동"),
+            #[cfg(not(target_os = "macos"))]
+            (F("Ctrl+← / Ctrl+→"), "이전 / 다음 단어의 시작으로 이동"),
+            #[cfg(target_os = "macos")]
+            (
+                F("Option+← / Option+→"),
+                "이전 단어 시작 / 다음 단어 끝으로 이동",
+            ),
             (F("↑ / ↓"), "본문에서 위 / 아래 표시 줄로 이동"),
+            #[cfg(not(target_os = "macos"))]
+            (F("Ctrl+↑ / Ctrl+↓"), "본문에서 문단 시작으로 이동"),
             (F("Home / End"), "현재 표시 줄의 처음 / 끝으로 이동"),
             (F("Ctrl+Home / Ctrl+End"), "문서 처음 / 끝으로 이동"),
             #[cfg(target_os = "macos")]

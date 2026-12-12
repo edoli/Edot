@@ -57,6 +57,54 @@ impl InputState {
                 .map_or(self.content.len(), |(i, s)| at + i + s.len())
         }
     }
+    fn next_word_start(&self, at: usize) -> usize {
+        // Start at a preceding separator so punctuation inside the current
+        // word keeps the same boundaries, without scanning earlier words.
+        let start = self.content[..at]
+            .rfind([' ', '\t', '\r', '\n'])
+            .unwrap_or(0);
+        self.content[start..]
+            .unicode_word_indices()
+            .map(|(i, _)| start + i)
+            .find(|&start| start > at)
+            .unwrap_or(self.content.len())
+    }
+    fn paragraph_start(&self, at: usize, backward: bool) -> usize {
+        if backward {
+            let before = &self.content[..at];
+            let before = before
+                .strip_suffix("\r\n")
+                .or_else(|| before.strip_suffix(['\r', '\n']))
+                .unwrap_or(before);
+            before.rfind(['\r', '\n']).map_or(0, |i| i + 1)
+        } else {
+            self.content[at..]
+                .find(['\r', '\n'])
+                .map_or(self.content.len(), |i| {
+                    let end = at + i;
+                    end + if self.content[end..].starts_with("\r\n") {
+                        2
+                    } else {
+                        1
+                    }
+                })
+        }
+    }
+    fn paragraph_destination(&self, cursor: usize, backward: bool) -> usize {
+        let mut at = cursor;
+        loop {
+            let start = self.paragraph_start(at, backward);
+            if start == at {
+                return cursor;
+            }
+            // Rendered table delimiters can share a caret position with a cell.
+            let target = self.table_caret(start, start);
+            if (backward && target < cursor) || (!backward && target > cursor) {
+                return target;
+            }
+            at = start;
+        }
+    }
     pub(super) fn move_to(&mut self, at: usize, shift: bool, cx: &mut Context<Self>) {
         self.last_edit = None;
         let at = self.table_caret(self.cursor(), self.boundary(at));
@@ -77,6 +125,7 @@ impl InputState {
         key: &str,
         ctrl: bool,
         shift: bool,
+        macos: bool,
     ) -> Option<(usize, bool)> {
         let cursor = self.cursor();
         if !ctrl && let Some(cell) = self.visual_cell(cursor) {
@@ -96,7 +145,12 @@ impl InputState {
                         self.selection.end
                     }
                 } else if ctrl {
-                    let target = self.table_caret(cursor, self.word(cursor, backwards));
+                    let target = if backwards || macos {
+                        self.word(cursor, backwards)
+                    } else {
+                        self.next_word_start(cursor)
+                    };
+                    let target = self.table_caret(cursor, target);
                     if self.visual_document().is_some()
                         && self.position(target) == self.position(cursor)
                     {
@@ -129,6 +183,9 @@ impl InputState {
                     if key == "end" { px(1e8) } else { px(0.) },
                     p.y + px(0.5),
                 )));
+            }
+            "up" | "down" if self.multiline && ctrl => {
+                self.paragraph_destination(cursor, key == "up")
             }
             "up" | "down" | "pageup" | "pagedown" if self.multiline => {
                 let p = self.caret_position();
@@ -467,10 +524,10 @@ impl InputState {
                 return;
             }
             "left" | "right" | "home" | "end" => {
-                dest = self.navigation_destination(key, ctrl, shift);
+                dest = self.navigation_destination(key, ctrl, shift, macos);
             }
             "up" | "down" | "pageup" | "pagedown" if self.multiline => {
-                dest = self.navigation_destination(key, ctrl, shift);
+                dest = self.navigation_destination(key, ctrl, shift, macos);
             }
             "backspace" | "delete" => {
                 let line = macos && primary;
@@ -494,7 +551,9 @@ impl InputState {
             "tab" if self.multiline && !primary => self.replace("\t", window, cx),
             _ => return,
         }
-        if !matches!(key, "up" | "down" | "pageup" | "pagedown") {
+        let visual_vertical =
+            matches!(key, "pageup" | "pagedown") || !ctrl && matches!(key, "up" | "down");
+        if !visual_vertical {
             self.preferred_x = None;
         }
         if let Some((at, after_wrap)) = dest {
@@ -508,12 +567,13 @@ impl InputState {
                 self.selection = selection.range;
                 self.reversed = selection.reversed;
                 self.caret_after_wrap = selection.after_wrap;
-                self.preferred_x = if matches!(key, "up" | "down" | "pageup" | "pagedown") {
+                self.preferred_x = if visual_vertical {
                     selection.preferred_x
                 } else {
                     None
                 };
-                if let Some((at, after_wrap)) = self.navigation_destination(key, ctrl, shift) {
+                if let Some((at, after_wrap)) = self.navigation_destination(key, ctrl, shift, macos)
+                {
                     self.move_to(at, shift, cx);
                     self.caret_after_wrap = after_wrap;
                 }
@@ -1035,6 +1095,85 @@ mod tests {
     }
 
     #[gpui::test]
+    fn ctrl_horizontal_arrows_use_word_starts(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::widgets::init);
+        let text = "한글\tfoo.bar  next";
+        let before_tab = "한글".len();
+        let after_tab = before_tab + 1;
+        let next_word = text.find("next").unwrap();
+        let window = cx.add_window(|w, cx| InputState::new(w, cx).default_value(text.into()));
+        let editor = window.root(cx).unwrap();
+        cx.update_window(window.into(), |_, w, cx| {
+            editor.update(cx, |s, cx| {
+                s.set_selected_range(before_tab..before_tab, cx);
+                s.key_on(&event("ctrl-shift-right"), false, w, cx);
+                assert_eq!(s.selected_value(), "\t");
+                s.key_on(&event("ctrl-shift-right"), false, w, cx);
+                assert_eq!(s.selected_value(), "\tfoo.bar  ");
+
+                for (at, key, expected) in [
+                    (before_tab, "ctrl-right", after_tab),
+                    (after_tab + "foo".len(), "ctrl-right", next_word),
+                    (next_word, "ctrl-right", text.len()),
+                    (next_word, "ctrl-left", after_tab),
+                    (after_tab, "ctrl-left", 0),
+                ] {
+                    s.set_selected_range(at..at, cx);
+                    s.key_on(&event(key), false, w, cx);
+                    assert_eq!(s.selected_range(), expected..expected, "{key} at {at}");
+                }
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn ctrl_vertical_arrows_use_paragraph_starts(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::widgets::init);
+        let window = cx.add_window(|w, cx| InputState::new(w, cx).soft_wrap(true));
+        let editor = window.root(cx).unwrap();
+        cx.update_window(window.into(), |_, w, cx| {
+            editor.update(cx, |s, cx| {
+                for newline in ["\n", "\r\n", "\r"] {
+                    let text = format!("first{newline}{newline}last paragraph");
+                    let blank = "first".len() + newline.len();
+                    let last = blank + newline.len();
+                    s.set_value(text.as_str(), w, cx);
+                    s.set_selected_range(1..1, cx);
+                    s.key_on(&event("ctrl-shift-down"), false, w, cx);
+                    assert_eq!(s.selected_range(), 1..blank);
+                    s.key_on(&event("ctrl-shift-down"), false, w, cx);
+                    assert_eq!(s.selected_range(), 1..last);
+                    s.key_on(&event("ctrl-shift-up"), false, w, cx);
+                    assert_eq!(s.selected_range(), 1..blank);
+
+                    let inside = last + "last".len();
+                    s.set_selected_range(inside..inside, cx);
+                    for expected in [last, blank, 0, 0] {
+                        s.key_on(&event("ctrl-up"), false, w, cx);
+                        assert_eq!(s.selected_range(), expected..expected);
+                    }
+                    s.set_selected_range(last..last, cx);
+                    s.key_on(&event("ctrl-down"), false, w, cx);
+                    assert_eq!(s.selected_range(), text.len()..text.len());
+                }
+
+                let table = "first\n\n| Head |\n| ---- |\n| Body |\n\nlast";
+                let head = table.find("Head").unwrap();
+                let body = table.find("Body").unwrap();
+                s.set_value(table, w, cx);
+                s.set_editor_mode(crate::settings::EditorMode::Visual, cx);
+                s.set_selected_range(head..head, cx);
+                s.key_on(&event("ctrl-down"), false, w, cx);
+                assert_eq!(s.selected_range(), body..body);
+                s.key_on(&event("ctrl-up"), false, w, cx);
+                assert_eq!(s.selected_range(), head..head);
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
     fn macos_navigation_uses_option_for_words_and_cmd_for_line_and_document(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -1052,6 +1191,8 @@ mod tests {
                 s.set_selected_range(7..7, cx);
                 s.key_on(&event("alt-left"), true, w, cx);
                 assert_eq!(s.selected_range(), 4..4);
+                s.key_on(&event("alt-right"), true, w, cx);
+                assert_eq!(s.selected_range(), 7..7);
                 s.key_on(&event("cmd-left"), true, w, cx);
                 assert_eq!(s.selected_range(), 0..0);
                 s.key_on(&event("cmd-shift-right"), true, w, cx);
