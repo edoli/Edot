@@ -112,7 +112,7 @@ mod tests {
         }
         assert_eq!(mac_label("Ctrl+W / Ctrl+F4"), "Cmd+W");
         assert_eq!(mac_label("Ctrl+E"), "Cmd+E");
-        assert_eq!(mac_label("Ctrl+Shift+V"), "Cmd+Shift+V");
+        assert_eq!(mac_label("Ctrl+Shift+P"), "Cmd+Shift+P");
         assert_eq!(mac_label("Ctrl+Shift+` / Ctrl+E"), "Cmd+Shift+X / Cmd+E");
         assert_eq!(mac_label("Ctrl+Enter"), "Cmd+Enter");
         assert_eq!(

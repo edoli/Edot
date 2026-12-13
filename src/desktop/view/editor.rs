@@ -182,6 +182,10 @@ impl Edot {
             .child(
                 Button::new("toggle-editor-mode")
                     .small()
+                    .icon(match mode {
+                        EditorMode::Source => IconName::Pencil,
+                        EditorMode::Visual => IconName::BookOpen,
+                    })
                     .label(match mode {
                         EditorMode::Source => "원문 편집",
                         EditorMode::Visual => "서식 편집",

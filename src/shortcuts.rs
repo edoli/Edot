@@ -50,7 +50,7 @@ commands! {
     LastTab, "last_tab", "노트 · 탭", "마지막 탭", "ctrl-9", "";
     Sidebar, "sidebar", "노트 · 탭", "사이드바 표시 / 숨기기", "ctrl-\\", "";
     Rename, "rename", "노트 · 탭", "이름 바꾸기", "f2", "";
-    ToggleEditorMode, "read_only", "본문", "원문 편집 / 서식 편집 전환", "ctrl-shift-v", "";
+    ToggleEditorMode, "read_only", "본문", "원문 편집 / 서식 편집 전환", "ctrl-shift-p", "";
     Wrap, "wrap", "본문", "자동 줄 바꿈 전환", "alt-z", "cmd-alt-z";
     DateTime, "date_time", "본문", "시간과 날짜 삽입", "f5", "";
     Date, "date", "본문", "날짜 삽입", "f6", "";
@@ -165,6 +165,27 @@ impl Bindings {
                 .collect::<Vec<_>>()
                 .join("|"),
         );
+    }
+
+    pub(crate) fn validate_loaded(&mut self) -> Result<(), String> {
+        let validation = self.validate();
+        let command = Command::ToggleEditorMode;
+        if validation.is_ok() || self.0.contains_key(&command) {
+            return validation;
+        }
+
+        // Older settings may already assign the new default to another command.
+        let previous_key = if cfg!(target_os = "macos") {
+            "cmd-shift-v"
+        } else {
+            "ctrl-shift-v"
+        };
+        self.0.insert(command, previous_key.into());
+        if self.validate().is_ok() {
+            return Ok(());
+        }
+        self.0.remove(&command);
+        validation
     }
 
     pub fn validate(&self) -> Result<(), String> {

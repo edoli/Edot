@@ -106,7 +106,7 @@ impl Document {
         settings.editor_mode = mode.unwrap_or(legacy_mode);
         settings
             .shortcuts
-            .validate()
+            .validate_loaded()
             .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))?;
         Ok(settings)
     }

@@ -85,6 +85,34 @@ fn editor_mode_migrates_legacy_read_only_and_keeps_explicit_preference() {
 }
 
 #[test]
+fn editor_mode_keeps_previous_default_if_new_default_is_already_assigned() {
+    use crate::shortcuts::Command;
+
+    let (new_key, previous_key) = if cfg!(target_os = "macos") {
+        ("cmd-shift-p", "cmd-shift-v")
+    } else {
+        ("ctrl-shift-p", "ctrl-shift-v")
+    };
+    let dir = fixture();
+    let path = dir.join(SETTINGS_FILE);
+    let stored = format!("shortcut_save = '{new_key}'\nfont_size = 22\n");
+    std::fs::write(&path, &stored).unwrap();
+
+    let mut settings = Settings::load(&dir).unwrap();
+    assert_eq!(settings.shortcuts.0[&Command::Save], new_key);
+    assert_eq!(
+        settings.shortcuts.0[&Command::ToggleEditorMode],
+        previous_key
+    );
+    assert_eq!(settings.font_size, 22);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), stored);
+
+    settings.editor_mode = EditorMode::Visual;
+    settings.save(&dir).unwrap();
+    assert_eq!(Settings::load(&dir).unwrap(), settings);
+}
+
+#[test]
 fn shortcut_overrides_round_trip_disable_restore_and_preserve_unknown_fields() {
     use crate::shortcuts::Command;
     let dir = fixture();

@@ -35,7 +35,7 @@ fn macos_app_commands_preserve_system_tab_switching_and_replace_shortcuts(cx: &m
         assert!(this.find_visible);
         assert!(this.local.replace);
     });
-    for key in ["cmd-e", "cmd-shift-p"] {
+    for key in ["cmd-e", "cmd-shift-v"] {
         press(key, cx);
         f.update(cx, |_, _, cx| {
             assert_eq!(
@@ -44,14 +44,14 @@ fn macos_app_commands_preserve_system_tab_switching_and_replace_shortcuts(cx: &m
             );
         });
     }
-    press("cmd-shift-v", cx);
+    press("cmd-shift-p", cx);
     f.update(cx, |_, _, cx| {
         assert_eq!(
             cx.global::<AppState>().settings.editor_mode,
             EditorMode::Visual
         );
     });
-    press("cmd-shift-v", cx);
+    press("cmd-shift-p", cx);
     f.update(cx, |_, _, cx| {
         assert_eq!(
             cx.global::<AppState>().settings.editor_mode,
@@ -214,14 +214,14 @@ fn markdown_shortcuts_toggle_formats_preserve_history_and_update_app_modes(
     f.update(cx, |this, _, _| {
         assert_eq!(this.session.sidebar_visible, sidebar)
     });
-    f.press(cx, "ctrl-shift-p");
+    f.press(cx, "ctrl-shift-v");
     f.update(cx, |_, _, cx| {
         assert_eq!(
             cx.global::<AppState>().settings.editor_mode,
             EditorMode::Source
         );
     });
-    f.press(cx, "ctrl-shift-v");
+    f.press(cx, "ctrl-shift-p");
     f.update(cx, |this, _, cx| {
         assert_eq!(
             cx.global::<AppState>().settings.editor_mode,
@@ -245,7 +245,7 @@ fn markdown_shortcuts_toggle_formats_preserve_history_and_update_app_modes(
         assert_eq!(editor.read(cx).value(), "**plain**")
     });
     f.press(cx, "ctrl-z");
-    f.press(cx, "ctrl-shift-v");
+    f.press(cx, "ctrl-shift-p");
     f.update(cx, |_, _, cx| {
         assert_eq!(
             cx.global::<AppState>().settings.editor_mode,
@@ -308,7 +308,7 @@ fn shortcut_search_filters_rows_and_preserves_input_and_editor_focus(cx: &mut Te
     draw(&mut visual);
     assert!(visual.debug_bounds("shortcut-row-2").is_some());
     f.press(cx, "ctrl-f");
-    cx.simulate_input(f.window, "cTrL + ShIfT + v");
+    cx.simulate_input(f.window, "cTrL + ShIfT + p");
     draw(&mut visual);
     assert!(visual.debug_bounds("shortcut-row-12").is_some());
     assert!(visual.debug_bounds("shortcut-row-2").is_none());
@@ -575,14 +575,14 @@ fn visual_editor_clicks_original_offsets_and_shares_ime_history(cx: &mut TestApp
     });
     let expected = source.replacen("한글", "새한글", 1);
     assert_eq!(editor.read_with(cx, |state, _| state.value()), expected);
-    f.press(cx, "ctrl-shift-v");
+    f.press(cx, "ctrl-shift-p");
     f.press(cx, "ctrl-z");
     assert_eq!(
         editor.read_with(cx, |state, _| (state.value().to_string(), state.cursor())),
         (source.into(), at)
     );
     f.press(cx, "ctrl-y");
-    f.press(cx, "ctrl-shift-v");
+    f.press(cx, "ctrl-shift-p");
     f.press(cx, "ctrl-s");
     let path = f.dir.join(format!("notes/{}.txt", f.ids[0]));
     assert_eq!(fs::read_to_string(&path).unwrap(), expected);
